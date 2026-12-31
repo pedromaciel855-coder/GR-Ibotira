@@ -697,6 +697,18 @@ select.inp{cursor:pointer}
 
 <div class="toast-wrap" id="toasts"></div>
 
+<div class="modal-bg" id="mod-ocup" style="z-index:5001" hidden>
+  <div class="modal">
+    <div class="modal-title">⚠️ Posição ocupada</div>
+    <div id="mod-ocup-txt" style="font-size:13px;line-height:1.6;margin-bottom:16px"></div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button class="btn btn-primary" onclick="resolverOcupada('substituir')">⇄ Substituir: tirar o antigo desta posição</button>
+      <button class="btn btn-ghost" onclick="resolverOcupada('manter')">Manter os dois na mesma posição</button>
+      <button class="btn btn-ghost" onclick="closeModal('mod-ocup')">Cancelar</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-bg" id="mod-addr" hidden>
   <div class="modal">
     <div class="modal-title" id="mod-addr-title">📍 Adicionar endereço</div>
@@ -886,7 +898,8 @@ function doLookup(sku){
       <div class="addr-block c-col"><div class="addr-lbl">Coluna</div><div class="addr-val">${escH(a.coluna)}</div></div>
     </div>
     <div class="full-addr"><strong>${escH(fullAddr)}</strong>
-      <button class="btn-edit" data-sku="${escH(skuStr)}" onclick="editarSku(this.dataset.sku)">✏ Editar</button>
+      <span style="display:flex;gap:6px"><button class="btn-edit" data-end="${escH(result.val)}" onclick="openAddAddr('',this.dataset.end)">⇄ Substituir</button>
+      <button class="btn-edit" data-sku="${escH(skuStr)}" onclick="editarSku(this.dataset.sku)">✏ Editar</button></span>
     </div>
   </div>`;
   addRecent(skuStr,fullAddr,result.source);
@@ -1094,7 +1107,7 @@ function renderCons(){
     return `<tr data-sku="${escH(sku)}" data-end="${escH(val)}" onclick="verSku(this.dataset.sku)">
       <td class="mono">${escH(sku)}</td>
       <td style="font-size:12px;color:var(--fg2);max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${srcTag}${escH(CATALOG[sku]||'')}</td>${pill}
-      <td><button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();const d=this.closest('tr').dataset;editarSku(d.sku,d.end)">✏</button></td></tr>`;
+      <td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" title="Substituir SKU desta posição" onclick="event.stopPropagation();openAddAddr('',this.closest('tr').dataset.end)">⇄</button> <button class="btn btn-ghost btn-sm" title="Editar endereço" onclick="event.stopPropagation();const d=this.closest('tr').dataset;editarSku(d.sku,d.end)">✏</button></td></tr>`;
   }).join('');
 }
 let buscaTimeout=null;
@@ -1167,6 +1180,35 @@ function openAddAddr(sku,currentVal){
 document.getElementById('ma-rua').addEventListener('change',function(){
   document.getElementById('ma-rua-custom-wrap').style.display=this.value==='__outro__'?'block':'none';
 });
+// ── Posição já ocupada: substituir ou manter os dois ──
+let _resolucao=null;
+function ocupantesDe(end,menos){
+  const k=chaveEndereco(end);
+  return getPosicoes().filter(r=>r[0]&&r[0]!==menos&&chaveEndereco(r[1])===k).map(r=>r[0]);
+}
+// Tira o SKU só desta posição; se não tiver outra, fica sem endereço
+function liberarPosicao(sku,end){
+  if(daPlanilha(sku)&&ocupacoes(sku)>1){mudarPosicao(sku,end,null);return;}
+  const c=getCustom(); delete c[sku]; saveCustom(c);
+  const imp=getImport();
+  if(imp){
+    delete imp.data[sku];
+    if(imp.posicoes)imp.posicoes=imp.posicoes.map(([v,s])=>s===sku?[v,'']:[v,s]);
+    saveImport(imp);
+  }
+  else if(LOOKUP[sku])saveRemoved([...new Set([...getRemoved(),sku])]);
+}
+function perguntarOcupada(sku,end,ocupantes){
+  const nome=s=>escH(s)+(CATALOG[s]?' ('+escH(CATALOG[s])+')':'');
+  document.getElementById('mod-ocup-txt').innerHTML=
+    `<strong>${escH(formatFullAddr(parseAddr(end)))}</strong> já tem o SKU <strong>${ocupantes.map(nome).join(', ')}</strong>.<br>O que fazer ao colocar o SKU <strong>${escH(sku)}</strong>?`;
+  document.getElementById('mod-ocup').hidden=false;
+}
+function resolverOcupada(escolha){
+  closeModal('mod-ocup');
+  _resolucao=escolha;
+  try{salvarEndereco();}finally{_resolucao=null;}
+}
 function salvarEndereco(){
   let sku=_currentEditSku;
   const isNew=!sku;
@@ -1181,6 +1223,8 @@ function salvarEndereco(){
   const coluna=document.getElementById('ma-coluna').value.trim().toUpperCase();
   if(!rua||!rack||!linha||!coluna){toast('Preencha todos os campos','err');return;}
   const novo=`${rua}|${rack}|${linha}|${coluna}`;
+  const ocupantes=_editEnd&&!isNew&&chaveEndereco(_editEnd)===chaveEndereco(novo)?[]:ocupantesDe(novo,sku);
+  if(ocupantes.length&&!_resolucao){perguntarOcupada(sku,novo,ocupantes);return;}
   const atual=isNew&&fullLookup(sku),onde=v=>formatFullAddr(parseAddr(v));
   const mesmo=atual&&chaveEndereco(atual.val)===chaveEndereco(novo);
   let somar=false,soEsta=false;
@@ -1190,15 +1234,16 @@ function salvarEndereco(){
   }else if(!isNew&&_editEnd){
     soEsta=daPlanilha(sku)&&ocupacoes(sku)>1;
   }
+  if(_resolucao==='substituir')ocupantes.forEach(s=>liberarPosicao(s,novo));
   if(somar)mudarPosicao(sku,null,novo);
   else if(soEsta)mudarPosicao(sku,_editEnd,novo);
   else{const c=getCustom(); c[sku]=novo; saveCustom(c);}
   saveRemoved(getRemoved().filter(s=>s!==sku));
   savePendentes(getPendentes().filter(x=>x.sku!==sku));
   renderImportStatus(); updateHeaderDs();
-  updatePendBadge(); closeModal('mod-addr'); toast('Endereço salvo','ok');
+  updatePendBadge(); closeModal('mod-addr'); toast(_resolucao==='substituir'?`SKU ${ocupantes.join(', ')} substituído por ${sku}`:'Endereço salvo','ok');
   if(isNew&&!_alocandoVaga) setView('localizar');
-  if(!_alocandoVaga){document.getElementById('scan-inp').value=sku; doLookup(sku);}
+  if(!_alocandoVaga||document.getElementById('v-localizar').classList.contains('active')){document.getElementById('scan-inp').value=sku; doLookup(sku);}
   renderCons();
   if(document.getElementById('v-pendentes').classList.contains('active')) renderPendentes();
 }
