@@ -1540,5 +1540,126 @@ body .tok{background:var(--surf);border-color:var(--ok);color:var(--ok)}
 })();
 </script>
 <!-- gr-wms:fim -->
+<!-- gr-camera:inicio (leitura do código pela câmera do celular) -->
+<style id="gr-camera">
+.cam-btn{display:none;width:100%;margin-top:12px;min-height:50px;font-size:14px}
+.cam-btn svg{width:20px;height:20px}
+@media(pointer:coarse),(max-width:600px){.cam-btn{display:flex}}
+#mod-cam .modal{padding:16px;max-width:460px}
+#cam-area{position:relative;width:100%;min-height:220px;background:#000;border-radius:10px;overflow:hidden}
+#cam-area video{display:block;width:100%}
+#cam-area:has(video):after{content:"";position:absolute;left:5%;right:5%;top:25%;bottom:25%;border:2px solid #fff;border-radius:8px;pointer-events:none}
+#cam-msg{font-size:12.5px;color:var(--fg2);text-align:center;margin:12px 0;line-height:1.5}
+</style>
+<script id="gr-camera-js">
+(function(){
+  const $=id=>document.getElementById(id);
+  const LIB='https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+  const HASH='sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB';
+  const inp=$('scan-inp');
+
+  const btn=document.createElement('button');
+  btn.type='button';btn.className='btn btn-primary cam-btn';btn.id='cam-btn';
+  btn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a2 2 0 012-2h2l2-2h6l2 2h2a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>Ler com a câmera';
+  document.querySelector('.scan-inp-wrap').after(btn);
+
+  const modal=document.createElement('div');
+  modal.className='modal-bg';modal.id='mod-cam';modal.hidden=true;
+  modal.innerHTML='<div class="modal"><div class="modal-title">Ler código de barras</div><button type="button" class="modal-close">✕</button><div id="cam-area"></div><div id="cam-msg"></div><button type="button" class="btn btn-ghost btn-full">Cancelar</button></div>';
+  document.body.appendChild(modal);
+  const msg=t=>$('cam-msg').textContent=t;
+  const fechar=()=>{modal.hidden=true;};
+  modal.querySelectorAll('button').forEach(b=>b.onclick=fechar);
+  modal.addEventListener('click',e=>{if(e.target===modal)fechar();});
+
+  let stream=null,timer=null,sessao=0;
+  const carregar=()=>window.ZXing?Promise.resolve():new Promise((ok,erro)=>{
+    const s=document.createElement('script');
+    s.src=LIB;s.integrity=HASH;s.crossOrigin='anonymous';
+    s.onload=ok;s.onerror=()=>{s.remove();erro(new Error('biblioteca'));};
+    document.head.appendChild(s);
+  });
+  // usa o leitor nativo do navegador quando existe (Android); senão, ZXing (iPhone e outros)
+  async function criarDecodificador(){
+    if('BarcodeDetector' in window){
+      const quer=['ean_13','ean_8','upc_a','upc_e','code_128','code_39','itf','qr_code'];
+      const tem=await BarcodeDetector.getSupportedFormats();
+      if(tem.includes('ean_13')){
+        const det=new BarcodeDetector({formats:quer.filter(f=>tem.includes(f))});
+        return async quadro=>(await det.detect(quadro))[0]?.rawValue;
+      }
+    }
+    await carregar();
+    const Z=ZXing,F=Z.BarcodeFormat,r=new Z.MultiFormatReader();
+    r.setHints(new Map([[Z.DecodeHintType.TRY_HARDER,true],
+      [Z.DecodeHintType.POSSIBLE_FORMATS,[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E,F.CODE_128,F.CODE_39,F.ITF,F.QR_CODE]]]));
+    return async quadro=>{
+      try{return r.decodeWithState(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(quadro)))).getText();}
+      catch{return null;}
+    };
+  }
+  function parar(){
+    sessao++;clearTimeout(timer);
+    if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+    $('cam-area').innerHTML='';
+  }
+  function achou(codigo){
+    if(modal.hidden)return;
+    fechar();
+    if(navigator.vibrate)navigator.vibrate(80);
+    // não abrir o teclado por cima do resultado
+    inp.inputMode='none';
+    doLookup(codigo);
+  }
+  async function abrir(){
+    parar();
+    const minha=sessao;
+    inp.blur();
+    modal.hidden=false;msg('Abrindo a câmera…');
+    try{
+      const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+      if(minha!==sessao){s.getTracks().forEach(t=>t.stop());return;}
+      stream=s;
+      const video=document.createElement('video');
+      video.muted=true;video.playsInline=true;video.srcObject=s;
+      $('cam-area').appendChild(video);
+      await video.play();
+      const decodificar=await criarDecodificador();
+      if(minha!==sessao)return;
+      msg('Centralize o código de barras na faixa. A leitura é automática.');
+      const quadro=document.createElement('canvas'),ctx=quadro.getContext('2d',{willReadFrequently:true});
+      const ler=async()=>{
+        if(minha!==sessao)return;
+        const vw=video.videoWidth,vh=video.videoHeight;
+        if(vw){
+          // recorte central, na resolução da própria câmera
+          const w=Math.round(vw*.9),h=Math.round(vh*.5);
+          quadro.width=w;quadro.height=h;
+          ctx.drawImage(video,(vw-w)/2,(vh-h)/2,w,h,0,0,w,h);
+          const codigo=await decodificar(quadro).catch(()=>null);
+          if(minha!==sessao)return;
+          if(codigo){achou(codigo);return;}
+        }
+        timer=setTimeout(ler,120);
+      };
+      ler();
+    }catch(e){
+      if(minha!==sessao)return;
+      const texto=String(e&&(e.name+' '+e.message));
+      parar();
+      msg(texto.includes('biblioteca')?'Não foi possível carregar o leitor. Verifique a internet e tente de novo.'
+        :/NotAllowed|Permission/i.test(texto)?'O acesso à câmera foi negado. Libere a câmera nas permissões do site e tente de novo.'
+        :'Não foi possível abrir a câmera neste aparelho.');
+    }
+  }
+  btn.onclick=abrir;
+  // desliga a câmera sempre que a janela fechar (botão, toque fora ou Esc)
+  new MutationObserver(()=>{if(modal.hidden)parar();}).observe(modal,{attributes:true,attributeFilter:['hidden']});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden&&!modal.hidden)fechar();});
+  inp.addEventListener('pointerdown',()=>{inp.inputMode='';});
+})();
+</script>
+<!-- gr-camera:fim -->
+
 <script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
 </body></html>
